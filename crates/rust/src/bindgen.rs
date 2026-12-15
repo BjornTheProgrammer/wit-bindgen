@@ -407,9 +407,9 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let result = if is_own {
                     format!("{name}::from_handle({op} as u32)")
                 } else if self.r#gen.is_exported_resource(*resource) {
-                    format!(
-                        "{name}Borrow::lift(core::ptr::with_exposed_provenance({op} as u32 as usize))"
-                    )
+                    // The borrow is the rep, a pointer: going through `u32` would cut it on
+                    // 64-bit native targets.
+                    format!("{name}Borrow::lift({op})")
                 } else {
                     let tmp = format!("handle{}", self.tmp());
                     self.handle_decls.push(format!("let {tmp};"));

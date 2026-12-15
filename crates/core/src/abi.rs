@@ -2009,6 +2009,10 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 // Maps have the same linear memory layout as list<tuple<K, V>>.
                 TypeDefKind::Map(_, _) => self.write_list_to_memory(ty, addr, offset),
 
+                // A borrow of a resource the world exports is its rep, a pointer.
+                TypeDefKind::Handle(Handle::Borrow(_)) if self.is_rep_borrow(ty) => {
+                    self.lower_and_emit(ty, addr, &PointerStore { offset })
+                }
                 TypeDefKind::Future(_) | TypeDefKind::Stream(_) | TypeDefKind::Handle(_) => {
                     self.lower_and_emit(ty, addr, &I32Store { offset })
                 }
@@ -2218,6 +2222,9 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 // Maps have the same linear memory layout as list<tuple<K, V>>.
                 TypeDefKind::Map(_, _) => self.read_list_from_memory(ty, addr, offset),
 
+                TypeDefKind::Handle(Handle::Borrow(_)) if self.is_rep_borrow(ty) => {
+                    self.emit_and_lift(ty, addr, &PointerLoad { offset })
+                }
                 TypeDefKind::Future(_) | TypeDefKind::Stream(_) | TypeDefKind::Handle(_) => {
                     self.emit_and_lift(ty, addr, &I32Load { offset })
                 }
@@ -2688,6 +2695,10 @@ impl<'a, B: Bindgen> Generator<'a, B> {
 
     fn flat_types(&self, ty: &Type, max_params: Option<usize>) -> Option<Vec<WasmType>> {
         flat_types(self.resolve, self.world, ty, max_params)
+    }
+
+    fn is_rep_borrow(&self, ty: &Type) -> bool {
+        self.flat_types(ty, Some(1)).as_deref() == Some(&[WasmType::Pointer])
     }
 }
 

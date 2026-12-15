@@ -20,6 +20,8 @@ mod native_symbols {
             }
             add: func(a: u32, b: u32) -> u32;
             describe: func(value: u32) -> string;
+            peek: func(t: borrow<thing>) -> u32;
+            sum: func(ts: list<borrow<thing>>) -> u32;
         }
 
         world test {
@@ -42,9 +44,17 @@ mod native_symbols {
         fn describe(value: u32) -> String {
             value.to_string()
         }
+
+        fn peek(t: exports::test::native::operations::ThingBorrow<'_>) -> u32 {
+            t.get::<MyThing>().0
+        }
+
+        fn sum(ts: Vec<exports::test::native::operations::ThingBorrow<'_>>) -> u32 {
+            ts.iter().map(|t| t.get::<MyThing>().0).sum()
+        }
     }
 
-    struct MyThing(u32);
+    pub struct MyThing(pub u32);
 
     impl exports::test::native::operations::GuestThing for MyThing {
         fn new(x: u32) -> Self {
@@ -198,6 +208,61 @@ fn native_import_resolver_dispatches() {
     }
 
     assert_eq!(native_symbols::test::native::operations::add(20, 22), 42);
+}
+
+// The host passes a borrow of an exported resource as its rep, a full pointer,
+// whether flat or in memory.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn native_exported_borrow_keeps_full_rep() {
+    use native_symbols::exports::test::native::operations::Thing;
+    use std::sync::Mutex;
+
+    static REPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn resource_new(rep: *mut u8) -> i32 {
+        let mut reps = REPS.lock().unwrap();
+        reps.push(rep.expose_provenance());
+        reps.len() as i32
+    }
+
+    unsafe extern "C" fn resource_drop(_handle: i32) {}
+
+    unsafe extern "C" {
+        fn testX3AnativeX2FoperationsX23peek(t: *mut u8) -> i32;
+        fn testX3AnativeX2FoperationsX23sum(ts: *mut u8, len: usize) -> i32;
+    }
+
+    unsafe {
+        wit_bindgen::rt::register_import_resolver(|module, name| match (module, name) {
+            ("[export]test:native/operations", "[resource-new]thing") => {
+                core::ptr::NonNull::new(resource_new as *mut ())
+            }
+            ("[export]test:native/operations", "[resource-drop]thing") => {
+                core::ptr::NonNull::new(resource_drop as *mut ())
+            }
+            _ => None,
+        });
+    }
+
+    let a = Thing::new(native_symbols::MyThing(7));
+    let b = Thing::new(native_symbols::MyThing(35));
+    let reps: Vec<*mut u8> = REPS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|&rep| core::ptr::with_exposed_provenance_mut(rep))
+        .collect();
+    // Heap pointers sit above 4 GiB here, so a cut rep wouldn't survive.
+    assert!(reps.iter().any(|rep| rep.addr() > u32::MAX as usize));
+
+    assert_eq!(unsafe { testX3AnativeX2FoperationsX23peek(reps[0]) }, 7);
+    // The export frees the list it's given, so it gets one from the allocator.
+    let mut list = core::mem::ManuallyDrop::new(reps);
+    list.shrink_to_fit();
+    let sum = unsafe { testX3AnativeX2FoperationsX23sum(list.as_mut_ptr().cast(), list.len()) };
+    assert_eq!(sum, 42);
+    drop((a, b));
 }
 
 #[test]
